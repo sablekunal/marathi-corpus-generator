@@ -11,6 +11,8 @@ set NIM_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b
 python generate_and_submit.py
 ```
 
+Or run the ~30-minute local batch job (~150 submissions, then exits) using `run-generater.bat` (reads `NVIDIA_API_KEY` from your environment or a local `.env` file).
+
 ## Deploy on Render.com (Cron Job)
 
 1. Push this folder to a GitHub repository.
@@ -21,6 +23,8 @@ python generate_and_submit.py
 4. Add Environment Variables:
    - `NVIDIA_API_KEY`: Your NVIDIA NIM API key
    - `NIM_MODEL`: `nvidia/nemotron-3.5-super-vl-120b-a12b`
-   - `NUM_SUBMISSIONS`: Number of submissions per run (defaults to `25`)
-   - `DELAY_SECONDS`: Delay between submissions in seconds (e.g., `5`)
-   - `SUBMIT_URL` (optional): Override if your submit endpoint differs from `/api/forms/marathi-pilot-2026/submit`
+   - `NUM_SUBMISSIONS`: Number of submissions per run (defaults to `150`)
+   - `MAX_DURATION_SECONDS`: Maximum runtime in seconds per run (defaults to `1800` = 30 mins)
+   - `MAX_WORKERS`: Concurrent worker threads (defaults to `8`)
+   - `MIN_DELAY_SECONDS` / `MAX_DELAY_SECONDS`: Random delay range between submissions per worker (defaults to `15`–`35`)
+   - `SUBMIT_URL` (optional): Override if your submit endpoint differs from `/api/responses/submit`

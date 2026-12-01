@@ -1,17 +1,41 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import os
 import random
+import threading
 import time
 import json
 import requests
+
+
+def load_dotenv(path: str = ".env"):
+    """Load key=value pairs from a local .env file if present without overriding env vars."""
+    if not os.path.exists(path):
+        return
+    with open(path, "r", encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = val
+
+
+load_dotenv()
 
 BASE_URL = os.getenv("TARGET_BASE_URL", "https://marathi-corpus-collection.onrender.com")
 FORM_SLUG = os.getenv("FORM_SLUG", "marathi-pilot-2026")
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")
 NIM_MODEL = os.getenv("NIM_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
 NIM_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
-NUM_SUBMISSIONS = int(os.getenv("NUM_SUBMISSIONS", "25"))
-DELAY_SECONDS = int(os.getenv("DELAY_SECONDS", "5"))
+NUM_SUBMISSIONS = int(os.getenv("NUM_SUBMISSIONS", "150"))
+MAX_DURATION_SECONDS = int(os.getenv("MAX_DURATION_SECONDS", "1800"))
+MAX_WORKERS = int(os.getenv("MAX_WORKERS", "8"))
+MIN_DELAY_SECONDS = float(os.getenv("MIN_DELAY_SECONDS", "15"))
+MAX_DELAY_SECONDS = float(os.getenv("MAX_DELAY_SECONDS", "35"))
 
 DISTRICTS = [
     ("पुणे", ["आंबेगाव", "बारामती", "भोर", "दौंड", "हवेली", "इंदापूर", "जुन्नर", "खेड", "मावळ", "मुळशी", "पुरंदर", "शिरूर", "वेल्हे", "पुणे शहर"]),
@@ -153,7 +177,23 @@ def submit_response(session_id: str, responses_payload: list[dict], metadata: di
     return resp.json()
 
 
-def run_once():
+def _answer_question(q: dict, metadata: dict) -> tuple[dict, str, str]:
+    q_id = q.get("questionId") or q["id"]
+    q_text = q["question"]
+    q_desc = q.get("description", "")
+    min_w = q.get("minWords", 8)
+    max_w = q.get("maxWords", 150)
+
+    ans_text = generate_marathi_answer(q_text, q_desc, min_w, max_w, metadata)
+    item = {
+        "questionId": q_id,
+        "responseText": ans_text,
+        "minWords": min_w,
+    }
+    return item, q_text, ans_text
+
+
+def run_once(worker_id: int = 1, submission_num: int = 1):
     data = fetch_session()
     session_id = data.get("session", {}).get("id")
     questions = data.get("questions", [])
@@ -177,38 +217,81 @@ def run_once():
         "consentTimestamp": datetime.now(timezone.utc).isoformat(),
     }
 
-    responses_payload = []
-    for q in questions:
-        q_id = q.get("questionId") or q["id"]
-        q_text = q["question"]
-        q_desc = q.get("description", "")
-        min_w = q.get("minWords", 8)
-        max_w = q.get("maxWords", 150)
+    # Generate all answers for this form in parallel so each submission takes ~20-30s
+    with ThreadPoolExecutor(max_workers=min(len(questions), 4)) as q_pool:
+        results = list(q_pool.map(lambda q: _answer_question(q, metadata), questions))
 
-        ans_text = generate_marathi_answer(q_text, q_desc, min_w, max_w, metadata)
-        responses_payload.append({
-            "questionId": q_id,
-            "responseText": ans_text,
-            "minWords": min_w,
-        })
-        print(f"Q: {q_text}\nA: {ans_text}\n")
-
+    responses_payload = [item for item, _, _ in results]
     result = submit_response(session_id, responses_payload, metadata)
-    print(f"Submitted session {session_id}: {result}")
+    print(
+        f"[W{worker_id} #{submission_num}] {district}/{taluka} | "
+        f"session={session_id} -> {result}",
+        flush=True,
+    )
 
 
 def main():
     if not NVIDIA_API_KEY:
-        raise ValueError("Please set the NVIDIA_API_KEY environment variable.")
+        raise ValueError("Please set the NVIDIA_API_KEY environment variable (or add it to .env).")
 
-    for i in range(NUM_SUBMISSIONS):
-        print(f"--- Submission {i + 1}/{NUM_SUBMISSIONS} ---")
-        try:
-            run_once()
-        except Exception as e:
-            print(f"Error on submission {i + 1}: {e}")
-        if i < NUM_SUBMISSIONS - 1:
-            time.sleep(DELAY_SECONDS + random.uniform(0.5, 3.0))
+    start_ts = time.monotonic()
+    deadline = start_ts + MAX_DURATION_SECONDS
+    lock = threading.Lock()
+    state = {"claimed": 0, "completed": 0, "failed": 0}
+
+    print(
+        f"Starting job: target={NUM_SUBMISSIONS} submissions, "
+        f"max_duration={MAX_DURATION_SECONDS // 60}m, workers={MAX_WORKERS}",
+        flush=True,
+    )
+
+    def worker(worker_id: int):
+        # Stagger workers at startup so requests don't burst together
+        initial_stagger = random.uniform(0, 12)
+        if time.monotonic() + initial_stagger >= deadline:
+            return
+        time.sleep(initial_stagger)
+
+        while True:
+            if time.monotonic() >= deadline:
+                break
+            with lock:
+                if state["claimed"] >= NUM_SUBMISSIONS:
+                    break
+                state["claimed"] += 1
+                sub_num = state["claimed"]
+
+            try:
+                run_once(worker_id=worker_id, submission_num=sub_num)
+                with lock:
+                    state["completed"] += 1
+            except Exception as e:
+                with lock:
+                    state["failed"] += 1
+                print(f"[W{worker_id} #{sub_num}] Error: {e}", flush=True)
+
+            with lock:
+                if state["claimed"] >= NUM_SUBMISSIONS:
+                    break
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            delay = min(random.uniform(MIN_DELAY_SECONDS, MAX_DELAY_SECONDS), remaining)
+            if delay > 0:
+                time.sleep(delay)
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        futures = [pool.submit(worker, wid) for wid in range(1, MAX_WORKERS + 1)]
+        for f in futures:
+            f.result()
+
+    elapsed_min = (time.monotonic() - start_ts) / 60.0
+    print(
+        f"Job finished in {elapsed_min:.1f} min | "
+        f"completed={state['completed']}, failed={state['failed']}, claimed={state['claimed']}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":
