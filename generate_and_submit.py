@@ -10,7 +10,7 @@ FORM_SLUG = os.getenv("FORM_SLUG", "marathi-pilot-2026")
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")
 NIM_MODEL = os.getenv("NIM_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
 NIM_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
-NUM_SUBMISSIONS = int(os.getenv("NUM_SUBMISSIONS", "1"))
+NUM_SUBMISSIONS = int(os.getenv("NUM_SUBMISSIONS", "25"))
 DELAY_SECONDS = int(os.getenv("DELAY_SECONDS", "5"))
 
 DISTRICTS = [
@@ -70,6 +70,13 @@ DISTRICT_DIALECT_MAP = {
 AGE_GROUPS = ["18-24", "25-34", "35-44", "45-54", "55+"]
 GENDERS = ["पुरुष", "स्त्री", "इतर"]
 EDUCATIONS = ["पदवीधर", "पदव्युत्तर", "१२ वी", "१० वी", "पीएचडी"]
+RESPONSE_STYLES = [
+    "थेट आणि साध्या घरगुती भाषेत स्वतःचा छोटा अनुभव सांगा",
+    "मित्रांशी किंवा कुटुंबाशी गप्पा मारताना जसे बोलतो तसे सहज लिहा",
+    "तुमच्या गाव-शहरातील दैनंदिन परिस्थितीचे उदाहरण देऊन मत मांडा",
+    "थोडक्यात पण मनापासून आणि वास्तववादी शब्दांत उत्तर द्या",
+    "पूर्वीचा आणि आताचा फरक सहज बोलण्यातून दाखवत अनुभव सांगा",
+]
 
 
 def fetch_session():
@@ -91,6 +98,7 @@ def generate_marathi_answer(
     if upper_words <= lower_words:
         upper_words = lower_words + 15
 
+    style_hint = random.choice(RESPONSE_STYLES)
     prompt = f"""तुम्ही महाराष्ट्रातील {metadata["district"]} जिल्ह्यातील {metadata["taluka"]} तालुक्यात राहणारे एक सामान्य मराठी भाषिक व्यक्ती आहात.
 तुमची माहिती:
 - वयोगट: {metadata["ageGroup"]}
@@ -99,6 +107,7 @@ def generate_marathi_answer(
 - स्थानिक बोली/मराठीचा लहेजा: {metadata["dialect"]}
 
 खालील प्रश्नाचे उत्तर अगदी खऱ्याखुऱ्या, नैसर्गिक आणि दैनंदिन बोलण्यातील मराठीत लिहा, जसे या वयोगटातील आणि या भागातील सामान्य माणूस स्वतःचा अनुभव सांगताना लिहितो.
+शैली: {style_hint}.
 नियम:
 - सुमारे २ ते ४ सहज वाक्यांत (अंदाजे {lower_words} ते {upper_words} शब्द) उत्तर लिहा.
 - फक्त देवनागरी मराठीत लिहा.
@@ -199,7 +208,7 @@ def main():
         except Exception as e:
             print(f"Error on submission {i + 1}: {e}")
         if i < NUM_SUBMISSIONS - 1:
-            time.sleep(DELAY_SECONDS)
+            time.sleep(DELAY_SECONDS + random.uniform(0.5, 3.0))
 
 
 if __name__ == "__main__":
